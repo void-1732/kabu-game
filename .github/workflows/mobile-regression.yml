@@ -1,0 +1,21 @@
+name: Mobile regression
+on:
+  push:
+    branches: [fix/order-quantity-all-sell, main]
+  pull_request:
+    branches: [main]
+jobs:
+  mobile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+      - run: |
+          python -m http.server 8765 --bind 127.0.0.1 > /tmp/kabu-server.log 2>&1 &
+          python tests/mobile_ux_regression.py --url http://127.0.0.1:8765/

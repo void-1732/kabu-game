@@ -2057,7 +2057,7 @@ body[data-page="stock-news"] .mob-fab, body[data-page="stock-hold"] .mob-fab { d
         <label class="lbl" for="o-qty" style="margin:0">数量（株）</label>
         <div class="stepper">
           <button class="btn" id="o-qty-dn" type="button" aria-label="100株減らす">−</button>
-          <input class="num" id="o-qty" type="text" inputmode="numeric" autocomplete="off" value="100">
+          <input class="num" id="o-qty" type="number" min="100" step="100" inputmode="numeric" autocomplete="off" value="100">
           <button class="btn" id="o-qty-up" type="button" aria-label="100株増やす">＋</button>
         </div>
         <div class="row">
@@ -6280,7 +6280,11 @@ class Account {
     ord.confirming = false;
     $('o-limit').value = ord.type === 'limit' ? priceStr(market.byCode.get(code).price) : '';
     seedAdvancedPrices(code);
-    if (!(parseNum($('o-qty').value) > 0)) $('o-qty').value = '100';
+    // 保有画面からの現物売却は、未約定売注文で拘束されていない全株を初期選択する。
+    if (product === 'cash' && side === 'sell') {
+      const free = Math.max(0, account.sellable(code));
+      $('o-qty').value = String(free || UNIT);
+    } else if (!(parseNum($('o-qty').value) > 0)) $('o-qty').value = String(UNIT);
     if (String(location.hash).replace('#', '') === 'order') { renderOrder(); refreshNow(); } else navTo('order');
   }
   function goCreditClose(positionId) {
@@ -6794,8 +6798,16 @@ class Account {
     }
     const mx = maxQtyFor(k);
     const mb = $('o-max');
-    mb.textContent = (isClose || (!isCredit && ord.side === 'sell') ? '全部（' : '最大（') + nf0.format(mx) + '株）';
-    mb.disabled = mx <= 0;
+    const cashSell = !isCredit && ord.side === 'sell';
+    mb.textContent = (cashSell ? '全株（' : isClose ? '全部（' : '最大（') + nf0.format(mx) + '株）';
+    mb.disabled = mx < UNIT;
+    const qtyInput = $('o-qty');
+    // 売却可能数を超えない範囲で、数量の増減・選択を100株刻みに統一する。
+    if (cashSell || isClose) qtyInput.max = String(Math.max(UNIT, mx));
+    else qtyInput.removeAttribute('max');
+    $('o-qty-dn').disabled = Number.isFinite(q) && q <= UNIT;
+    $('o-qty-up').disabled = (cashSell || isClose) && (mx < UNIT || q >= mx);
+    document.querySelectorAll('[data-q]').forEach(b => { b.disabled = (cashSell || isClose) && Number(b.dataset.q) > mx; });
     if (isClose && Number.isInteger(q) && q > mx) $('o-qty').value = String(mx || 100);
 
     // 概算
@@ -7249,16 +7261,30 @@ class Account {
       $('ifd-exit-price').value=priceStr(stepPrice(entry,direction,k.table));
       ord.confirming=false; renderOrder();
     });
-    const stepQty = (d) => {
-      const q = parseNum($('o-qty').value);
-      const base = Number.isInteger(q) && q > 0 ? q : 0;
-      $('o-qty').value = String(Math.max(UNIT, Math.floor(base / UNIT) * UNIT + d));
+    const setQty = (value) => {
+      let qty = Math.max(UNIT, Math.floor(value / UNIT) * UNIT);
+      if ((ord.product === 'cash' && ord.side === 'sell') || (ord.product === 'credit' && ord.creditOperation === 'close')) {
+        const max = Math.floor(maxQtyFor(market.byCode.get(ord.code)) / UNIT) * UNIT;
+        if (max < UNIT) return;
+        qty = Math.min(qty, max);
+      }
+      $('o-qty').value = String(qty);
       ord.confirming = false; renderOrder();
     };
+    const stepQty = (d) => {
+      const q = parseNum($('o-qty').value);
+      const base = Number.isFinite(q) && q > 0 ? q : 0;
+      const next = d > 0 ? (Math.floor(base / UNIT) + 1) * UNIT : (Math.ceil(base / UNIT) - 1) * UNIT;
+      setQty(next);
+    };
+    $('o-qty').addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault(); stepQty(e.key === 'ArrowUp' ? UNIT : -UNIT);
+    });
     $('o-qty-dn').addEventListener('click', () => stepQty(-UNIT));
     $('o-qty-up').addEventListener('click', () => stepQty(UNIT));
-    document.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => { $('o-qty').value = b.dataset.q; ord.confirming = false; renderOrder(); }));
-    $('o-max').addEventListener('click', () => { const mx = maxQtyFor(market.byCode.get(ord.code)); if (mx > 0) { $('o-qty').value = String(mx); ord.confirming = false; renderOrder(); } });
+    document.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => setQty(Number(b.dataset.q))));
+    $('o-max').addEventListener('click', () => { const mx = maxQtyFor(market.byCode.get(ord.code)); if (mx >= UNIT) setQty(mx); });
     const stepLimit = (dir) => {
       const k = market.byCode.get(ord.code);
       let L = parseNum($('o-limit').value);
